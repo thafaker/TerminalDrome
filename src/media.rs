@@ -4,11 +4,16 @@
 //! desktop's media controls should say TerminalDrome. On Linux this module
 //! publishes the standard MPRIS interfaces on the session bus, so the Omarchy
 //! bar, `playerctl`, media keys and every other MPRIS client see the current
-//! track and can control playback.
+//! track and can control playback. On macOS it feeds the MediaPlayer framework
+//! through the same souvlaki calls.
 //!
-//! On non-Linux targets [`MediaService`] is a no-op for now. macOS Now Playing
-//! can later be wired in through the same souvlaki API without touching the
-//! call sites.
+//! macOS caveat: MediaPlayer only publishes for AppKit app processes with a
+//! running main run loop (in practice, a window). A TUI started from Terminal
+//! is not such a process, so these calls are harmless there but may not show
+//! up in Control Center. A small `.app` agent with a hidden window is the
+//! missing piece; the Linux and macOS code paths below are otherwise identical.
+//!
+//! On other targets [`MediaService`] is a no-op.
 
 /// A control request from a desktop media client.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,10 +34,11 @@ pub enum MediaEvent {
     Quit,
 }
 
-/// The MPRIS name this process publishes. The `.instance<pid>` suffix is the
-/// convention the MPRIS spec suggests for several instances of one player, and
-/// Omarchy strips it again when it labels the player.
-#[cfg(target_os = "linux")]
+/// The name this process publishes. On Linux it is the MPRIS D-Bus name; the
+/// `.instance<pid>` suffix is the convention the MPRIS spec suggests for
+/// several instances of one player, and Omarchy strips it again when it labels
+/// the player. macOS ignores the name (MediaPlayer identifies by process).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn dbus_name() -> String {
     format!(
         "org.mpris.MediaPlayer2.terminaldrome.instance{}",
@@ -40,7 +46,7 @@ pub fn dbus_name() -> String {
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
     use super::{dbus_name, MediaEvent};
     use souvlaki::{
@@ -63,6 +69,9 @@ mod platform {
         /// session) or the D-Bus setup fails. Playback must keep working in
         /// that case, so this is deliberately best effort.
         pub fn new() -> Option<(Self, UnboundedReceiver<MediaEvent>)> {
+            // Without a session bus there is nothing to own on Linux. macOS
+            // needs no such check; MediaPlayer is always present.
+            #[cfg(target_os = "linux")]
             if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
                 return None;
             }
@@ -127,7 +136,12 @@ mod platform {
         }
 
         pub fn set_volume(&mut self, volume: f64) {
+            // MediaPlayer has no volume property for remote controls; the
+            // system volume keys stay with macOS.
+            #[cfg(target_os = "linux")]
             let _ = self.controls.set_volume(volume.clamp(0.0, 1.0));
+            #[cfg(not(target_os = "linux"))]
+            let _ = volume;
         }
     }
 
@@ -158,13 +172,12 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod platform {
     use super::MediaEvent;
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    /// No-op stand-in so the rest of the app compiles unchanged on macOS and
-    /// Windows.
+    /// No-op stand-in so the rest of the app compiles unchanged on Windows.
     pub struct MediaService;
 
     impl MediaService {
