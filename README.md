@@ -1,6 +1,6 @@
 # TerminalDrome
 
-![](https://raw.githubusercontent.com/thafaker/TerminalDrome/main/terminaldrome_0.9.5.png)
+![](https://codeberg.org/thafaker/TerminalDrome/raw/branch/main/terminaldrome_0.9.5.png)
 
 A terminal-based music client for [Navidrome](https://www.navidrome.org/) (and other Subsonic-compatible servers) and Bandcamp, written in Rust.
 
@@ -27,6 +27,21 @@ by Jan Montag
 I wrote a "Getting Started with TerminalDrome: A First-Time Users Guide" ([Link](https://apfelhammer.de/posts/getting_started_with_terminaldrome/)) on how to configure TerminalDrome and how it works.
 
 ## Features
+
+### New in 1.0.2
+
+- 🖥️ **Your desktop knows what is playing** — TerminalDrome now publishes the
+  current track over MPRIS on Linux. The Omarchy bar, GNOME, KDE, Waybar and
+  `playerctl` show title, artist, album and cover, and can play/pause, skip,
+  stop, change the volume or seek without touching the terminal.
+- 🍎 **macOS Now Playing** — the same track data goes to the MediaPlayer
+  framework, which is what Control Center, the lock screen and the media keys
+  read. See [Desktop integration](#desktop-integration-mpris--macos) for the
+  one caveat: macOS only accepts this from AppKit app processes with a run
+  loop, so a bare terminal launch may not surface it yet.
+- 🎧 **Streams are named after the app** — mpv now starts with
+  `--audio-client-name=TerminalDrome`, so PipeWire/PulseAudio mixers group the
+  audio with the player instead of showing "mpv".
 
 ### New in 1.0.1
 
@@ -194,6 +209,7 @@ it could be shown before.
 - 🔀 Shuffle any album or playlist with `Shift+S` (Fisher-Yates shuffle, restarts playback from the new order)
 - 🎉 Jukebox / Party Mode (`Shift+J`) — infinite random playback of your full library, auto-refilling in the background
 - 🖼️ ASCII cover art rendered directly in the terminal
+- 🖥️ Desktop media controls — MPRIS on Linux (Omarchy, GNOME, KDE, Waybar, `playerctl`, media keys); macOS Now Playing where the MediaPlayer framework allows it
 - 🔍 Full-text search across your music library
 - ⌨️ Keyboard-driven navigation with quick A–Z jump
 - 🔊 Volume control (`+` / `-`) and mute toggle (`m`)
@@ -321,7 +337,7 @@ could not find when you open the visualizer.
 ### From source
 
 ```bash
-git clone https://github.com/thafaker/terminaldrome
+git clone https://codeberg.org/thafaker/TerminalDrome
 cd terminaldrome
 cargo build --release
 ./target/release/terminaldrome
@@ -618,12 +634,57 @@ the track, at most four minutes in, and nothing at all for tracks under 30
 seconds. The timestamp carries the start of the play, not the moment the
 threshold was crossed, and a failed submission is retried in the background.
 
+**Desktop media controls** are published by TerminalDrome itself, not by mpv.
+A small media service keeps an MPRIS player on Linux (or a MediaPlayer session
+on macOS) in step with the track mpv reports: metadata on a track change,
+playback status when play/pause flips, and the position once per second.
+Control requests from the bar or the media keys travel back over the same JSON
+IPC socket that carries the playlist, so they use exactly the same code paths
+as the TUI's own keys. On Linux the player owns
+`org.mpris.MediaPlayer2.terminaldrome.instance<pid>`; the PID suffix keeps two
+running instances apart and Omarchy strips it again for the label. Cover art is
+cached as a `file://` URL in the temp directory, so no Subsonic credentials
+appear on the bus.
+
 ---
 
 ### Roadmap
 
 The 1.0 play queue — *Play next* and *Add to queue* — is in. With it,
 TerminalDrome is feature-complete.
+
+---
+
+## Desktop integration (MPRIS / macOS)
+
+TerminalDrome plays through mpv, but the desktop's media controls name
+TerminalDrome, not "mpv". On Linux the player publishes the standard MPRIS
+interfaces on the session bus; macOS uses the MediaPlayer framework.
+
+**Linux.** Any MPRIS client works: the Omarchy bar (Quickshell), GNOME, KDE,
+Waybar's `mpris` module, `playerctl`, and the keyboard's media keys. The
+player publishes title, artist, album, cover, duration, playback status and
+position; play/pause, next, previous, stop, volume and seek are routed back to
+mpv. Cover art is cached under `/tmp` and sent as a `file://` URL, so Subsonic
+credentials never leave the app. The build is pure Rust — no `libdbus`
+development package is needed.
+
+Check that the player is on the bus:
+
+```bash
+busctl --user list | grep terminaldrome
+playerctl -l
+```
+
+**macOS.** The same calls feed `MPNowPlayingInfoCenter` and
+`MPRemoteCommandCenter`, which is what Control Center, the lock screen, the
+media keys and Bluetooth headphones read. Apple only publishes Now Playing for
+AppKit app processes with a running main run loop (in practice, with a window):
+a TUI started from Terminal is not one, so the metadata may not appear until
+TerminalDrome is packaged as a small `.app` agent. The macOS code path is in
+place, but a bare terminal launch is a no-op there.
+
+On any other platform the integration is a no-op.
 
 ---
 
@@ -672,6 +733,26 @@ current volume and a `🔇 muted` indicator.
 `cava` is optional. Without it TerminalDrome falls back to a demo animation —
 see the install notes above.
 
+**The desktop bar does not show TerminalDrome (Linux)**
+
+Check that the player is on the session bus:
+
+```bash
+busctl --user list | grep terminaldrome
+```
+
+If nothing appears, either an older build is running or the process has no
+session bus (headless shell, SSH session without one). Playback still works;
+only the desktop integration is skipped. With the name present, make sure the
+bar's MPRIS module is enabled — `playerctl -l` is the quickest independent
+check.
+
+**Nothing appears in Control Center on macOS**
+
+Expected for a bare terminal launch. MediaPlayer only publishes for AppKit app
+processes with a main run loop; see
+[Desktop integration](#desktop-integration-mpris--macos).
+
 **Playlist edits fail on Bandcamp**
 
 Playlist support depends on endpoints Bandcamp only partially implements. A
@@ -681,7 +762,7 @@ failed edit now reports why in the status bar instead of disappearing.
 
 ## License
 
-MIT — see [LICENSE](https://github.com/thafaker/terminaldrome/blob/main/LICENSE)
+MIT — see [LICENSE](https://codeberg.org/thafaker/TerminalDrome/src/branch/main/LICENSE)
 
 ---
 

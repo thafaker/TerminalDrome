@@ -1,11 +1,11 @@
 [package]
 name = "terminaldrome"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 authors = ["Jan Montag"]
 description = "A terminal-based music client for Navidrome, other Subsonic servers, and Bandcamp"
 license = "MIT"
-repository = "https://github.com/thafaker/terminaldrome"
+repository = "https://codeberg.org/thafaker/TerminalDrome"
 readme = "README.md"
 keywords = ["navidrome", "bandcamp", "music", "tui", "subsonic"]
 categories = ["multimedia::audio", "command-line-utilities"]

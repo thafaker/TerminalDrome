@@ -6,6 +6,34 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions use
 digit marked a release that could change behaviour users would notice and the
 patch digit stayed within that line; from 1.0 the usual rules apply.
 
+## [1.0.2] — 2026-12-04
+
+TerminalDrome now tells the desktop what it is playing. On Linux it publishes
+the standard MPRIS interfaces, so the Omarchy bar, GNOME, KDE, Waybar and
+`playerctl` show the current track and can control it. macOS feeds the
+MediaPlayer framework through the same code path. mpv also names its audio
+stream after the app, so mixers no longer group it under "mpv".
+
+### Added
+
+- MPRIS media controls on Linux: title, artist, album, cover, duration,
+  playback status and position; play/pause, next, previous, stop, volume and
+  seek are routed back to the existing mpv control paths.
+- macOS Now Playing metadata and commands through the MediaPlayer framework.
+  A bare terminal launch is a no-op there: macOS only publishes for AppKit app
+  processes with a main run loop.
+- Desktop cover art, cached as a `file://` URL in the temp directory so
+  Subsonic credentials never appear on the bus.
+- `Song.cover_art`, parsed from the Subsonic `coverArt` field.
+
+### Changed
+
+- mpv starts with `--audio-client-name=TerminalDrome` so PipeWire/PulseAudio
+  panels group the stream with the player.
+- The MPRIS name carries an `.instance<pid>` suffix, which keeps two running
+  instances apart; Omarchy strips it again for the label.
+- Repository and install links point at Codeberg.
+
 ## [1.0.1] — 2026-11-22
 
 Browsing used to start playback whether or not anybody had asked for it.
