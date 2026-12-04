@@ -41,6 +41,9 @@ tokio = { version = "1.0", features = ["full"] }
 tempfile = "3.3"
 crossterm = { version = "0.27", features = ["event-stream"] }
 directories = "4.0"
+# MPRIS on Linux (and later macOS Now Playing). The zbus backend keeps this
+# pure Rust, so `cargo install` does not need libdbus headers.
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 image = { version = "0.24", features = ["jpeg", "png"] }
 lazy_static = "1.4.0"
 rand = "0.8"

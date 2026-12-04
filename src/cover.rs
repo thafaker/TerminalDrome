@@ -130,7 +130,7 @@ pub async fn get_ascii_cover(
     }
 }
 
-async fn fetch_cover_art(
+pub(crate) async fn fetch_cover_art(
     cover_id: &str,
     source: MusicSource,
     config: &Config,

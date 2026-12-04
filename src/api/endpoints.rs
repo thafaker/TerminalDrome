@@ -231,13 +231,14 @@ fn song_from_json(s: &Value) -> Option<Song> {
     let id = s["id"].as_str()?;
     let title = s["title"].as_str()?;
     Some(Song {
-        id:       id.to_string(),
-        title:    title.to_string(),
-        artist:   s["artist"].as_str().map(|v| v.to_string()),
-        album:    s["album"].as_str().map(|v| v.to_string()),
-        duration: s["duration"].as_u64().unwrap_or(0),
-        track:    s["track"].as_u64().map(|t| t as u32),
-        starred:  s["starred"].as_str().map(|v| v.to_string()),
+        id:        id.to_string(),
+        title:     title.to_string(),
+        artist:    s["artist"].as_str().map(|v| v.to_string()),
+        album:     s["album"].as_str().map(|v| v.to_string()),
+        cover_art: s["coverArt"].as_str().map(|v| v.to_string()),
+        duration:  s["duration"].as_u64().unwrap_or(0),
+        track:     s["track"].as_u64().map(|t| t as u32),
+        starred:   s["starred"].as_str().map(|v| v.to_string()),
     })
 }
 

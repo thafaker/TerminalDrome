@@ -29,6 +29,7 @@ mod app;
 mod cli;
 mod config;
 mod cover;
+mod media;
 mod ui;
 mod visual;
 
@@ -204,6 +205,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if last_ui_update.elapsed() > effective_refresh {
             app.update_now_playing().await;
             app.check_and_scrobble().await;
+            app.handle_media_events().await;
             if app.is_jukebox_mode {
                 app.jukebox_tick().await?;
             }

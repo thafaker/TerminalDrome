@@ -470,6 +470,15 @@ pub struct App {
     pub search_query:           String,
     pub search_results:         Vec<Song>,
     pub player_status:          Arc<PlayerStatus>,
+    /// Desktop media controls (MPRIS on Linux). `None` when the process has no
+    /// session bus; playback never depends on it.
+    pub media:                  Option<crate::media::MediaService>,
+    /// Control requests from the desktop (bar, media keys, playerctl).
+    pub media_events:           Option<tokio::sync::mpsc::UnboundedReceiver<crate::media::MediaEvent>>,
+    /// What was last published, so properties only change when they really do.
+    media_track_id:             Option<String>,
+    media_playing:              Option<bool>,
+    media_progress_sec:         u64,
     pub search_history:         Vec<String>,
     pub is_help_mode:           bool,
     pub volume:                 u16,
@@ -535,6 +544,11 @@ impl App {
             }
         };
 
+        let (media, media_events) = match crate::media::MediaService::new() {
+            Some((media, events)) => (Some(media), Some(events)),
+            None => (None, None),
+        };
+
         let mut app = Self {
             config,
             artists,
@@ -575,6 +589,11 @@ impl App {
                 current_now_playing_sent: AtomicBool::new(false),
                 is_paused:                AtomicBool::new(false),
             }),
+            media,
+            media_events,
+            media_track_id:      None,
+            media_playing:       None,
+            media_progress_sec:  0,
             temp_dir:            None,
             is_jukebox_mode:     false,
             jukebox_trim_offset: 0,
@@ -594,6 +613,10 @@ impl App {
         // which is the very thing the state file went to the trouble of
         // preserving.
         app.remember_view_for(app.active_source);
+        if let Some(media) = app.media.as_mut() {
+            media.set_volume(app.volume as f64 / 100.0);
+        }
+
         Ok(app)
     }
 
@@ -925,8 +948,36 @@ impl App {
     // ── Playback ──────────────────────────────────────────────────────────────
 
     pub async fn adjust_volume(&mut self, delta: i32) {
-        self.volume = (self.volume as i32 + delta).clamp(0, 100) as u16;
+        let volume = (self.volume as i32 + delta).clamp(0, 100) as u16;
+        self.set_volume_percent(volume).await;
+    }
+
+    /// Set the volume to an absolute percentage and publish it to the desktop.
+    pub async fn set_volume_percent(&mut self, percent: u16) {
+        self.volume = percent.min(100);
         let cmd = format!("set volume {}\n", self.volume);
+        self.send_mpv_command(&cmd).await;
+        if let Some(media) = self.media.as_mut() {
+            media.set_volume(self.volume as f64 / 100.0);
+        }
+        self.player_status.force_ui_update.store(true, Ordering::Relaxed);
+    }
+
+    /// Seek by a number of seconds (negative goes back).
+    async fn seek_by(&mut self, seconds: f64) {
+        if self.player_status.current_index.load(Ordering::Acquire) == usize::MAX {
+            return;
+        }
+        let cmd = format!("seek {:.3}\n", seconds);
+        self.send_mpv_command(&cmd).await;
+    }
+
+    /// Seek to an absolute position.
+    async fn seek_to(&mut self, seconds: f64) {
+        if self.player_status.current_index.load(Ordering::Acquire) == usize::MAX {
+            return;
+        }
+        let cmd = format!("seek {:.3} absolute\n", seconds.max(0.0));
         self.send_mpv_command(&cmd).await;
     }
 
@@ -1338,6 +1389,9 @@ impl App {
             .arg("--audio-display=no")
             .arg("--loop-playlist=no")
             .arg("--msg-level=all=error")
+            // Name the PipeWire/PulseAudio stream after the app, so desktop
+            // audio panels group it with the MPRIS player instead of "mpv".
+            .arg("--audio-client-name=TerminalDrome")
             // Stay alive with an empty playlist; the songs are pushed below.
             .arg("--idle=yes")
             .arg(format!("--input-ipc-server={}", socket_path_str));
@@ -1668,6 +1722,120 @@ impl App {
             if let Some(song) = self.queue.get(current_index).cloned() {
                 let position = (self.player_status.current_time.load(Ordering::Relaxed) / 1000) as u64;
                 self.announce_now_playing(&song, position);
+            }
+        }
+
+        // Keep the desktop's media controls in step with mpv. Cheap when
+        // nothing changed, and independent from the server announcement above.
+        self.sync_media().await;
+    }
+
+    /// Publish the current track, status and position to the desktop.
+    ///
+    /// MPRIS is push-based: metadata goes out when the track changes, the
+    /// status when play/pause flips, and the position once per second while
+    /// playing. Sending the same values on every tick would spam the bar with
+    /// `PropertiesChanged` signals, so everything is diffed first.
+    async fn sync_media(&mut self) {
+        if self.media.is_none() {
+            return;
+        }
+
+        let current_index = self.player_status.current_index.load(Ordering::Acquire);
+        let song = if current_index < self.queue.len() {
+            self.queue.get(current_index).cloned()
+        } else {
+            None
+        };
+
+        let track_id = song.as_ref().map(|song| song.id.clone());
+        if track_id != self.media_track_id {
+            let art_url = match song.as_ref() {
+                Some(song) => {
+                    crate::media::art_url_for(song, self.active_source, &self.config).await
+                }
+                None => None,
+            };
+
+            if let Some(media) = self.media.as_mut() {
+                match song.as_ref() {
+                    Some(song) => media.set_track(
+                        &song.title,
+                        song.artist.as_deref(),
+                        song.album.as_deref(),
+                        art_url.as_deref(),
+                        song.duration,
+                    ),
+                    None => media.clear(),
+                }
+            }
+
+            self.media_track_id = track_id;
+            self.media_playing = None;
+            self.media_progress_sec = 0;
+        }
+
+        // A cleared player is already "Stopped"; sending "Paused" on top of it
+        // would make an idle player look alive.
+        if song.is_none() {
+            return;
+        }
+
+        let playing = !self.player_status.is_paused.load(Ordering::Relaxed);
+        let position_sec =
+            (self.player_status.current_time.load(Ordering::Relaxed) / 1000) as u64;
+        let status_changed = self.media_playing != Some(playing);
+        let progress_changed = self.media_progress_sec != position_sec;
+
+        if status_changed || progress_changed {
+            if let Some(media) = self.media.as_mut() {
+                media.set_playing(playing, position_sec as f64);
+            }
+            self.media_playing = Some(playing);
+            self.media_progress_sec = position_sec;
+        }
+    }
+
+    /// Apply control requests that arrived from the desktop's media controls.
+    pub async fn handle_media_events(&mut self) {
+        loop {
+            let Some(event) = self
+                .media_events
+                .as_mut()
+                .and_then(|events| events.try_recv().ok())
+            else {
+                return;
+            };
+
+            let playing = self.player_status.current_index.load(Ordering::Acquire) != usize::MAX;
+            let paused = self.player_status.is_paused.load(Ordering::Relaxed);
+
+            match event {
+                crate::media::MediaEvent::Play => {
+                    if playing && paused {
+                        self.toggle_pause().await;
+                    }
+                }
+                crate::media::MediaEvent::Pause => {
+                    if playing && !paused {
+                        self.toggle_pause().await;
+                    }
+                }
+                crate::media::MediaEvent::Toggle => self.toggle_pause().await,
+                crate::media::MediaEvent::Next => self.next_track().await,
+                crate::media::MediaEvent::Previous => self.previous_track().await,
+                crate::media::MediaEvent::Stop => self.stop_playback().await,
+                crate::media::MediaEvent::SeekBy { forward, seconds } => {
+                    self.seek_by(if forward { seconds } else { -seconds }).await;
+                }
+                crate::media::MediaEvent::SetPosition(seconds) => {
+                    self.seek_to(seconds).await;
+                }
+                crate::media::MediaEvent::SetVolume(volume) => {
+                    self.set_volume_percent((volume.clamp(0.0, 1.0) * 100.0).round() as u16)
+                        .await;
+                }
+                crate::media::MediaEvent::Quit => self.should_quit = true,
             }
         }
     }
@@ -2236,13 +2404,14 @@ mod tests {
 
     fn song(title: &str, artist: Option<&str>) -> Song {
         Song {
-            id:       "1".to_string(),
-            title:    title.to_string(),
-            artist:   artist.map(|a| a.to_string()),
-            album:    Some("Album".to_string()),
-            duration: 100,
-            track:    Some(1),
-            starred:  None,
+            id:        "1".to_string(),
+            title:     title.to_string(),
+            artist:    artist.map(|a| a.to_string()),
+            album:     Some("Album".to_string()),
+            cover_art: None,
+            duration:  100,
+            track:     Some(1),
+            starred:   None,
         }
     }
 

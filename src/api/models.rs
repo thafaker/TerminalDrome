@@ -76,6 +76,10 @@ pub struct Song {
     pub track:    Option<u32>,
     pub artist:   Option<String>,
     pub album:    Option<String>,
+    /// Cover art id from the Subsonic `coverArt` field, used for the desktop
+    /// media controls. Independent of whether the cover pane is on screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_art: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starred: Option<String>,
 }
